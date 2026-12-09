@@ -35,7 +35,7 @@ along with this program; see the file COPYING. If not, see
 
 
 #define BUF_SIZE 0x1000
-#define SHELL_PATH "/bin/sh"
+#define NYANCAT_MAX_ARGS 32
 #define SESSION_END (SSH_CLOSED | SSH_CLOSED_ERROR)
 
 
@@ -60,22 +60,47 @@ typedef struct channel_ctx {
 
 
 /**
- * Replace the current (child) process with the shell. Without a command,
- * an interactive shell is started, otherwise the command is passed to
- * the shell with -c.
+ * Entry point of the bundled nyancat, see src/nyancat/nyancat.c.
+ **/
+int nyancat_main(int argc, char **argv);
+
+
+/**
+ * Run nyancat in the current (child) process. Words in the command of an
+ * exec request are passed to nyancat as arguments, e.g. ssh -t ps4 -- -f 100.
+ * Without a pty there is no window size to read, so a 80x24 terminal is
+ * assumed and the counter (which depends on the window size) is disabled.
  **/
 static void
-sshsrv_exec_shell(channel_ctx_t *cctx, const char* cmd) {
+sshsrv_run_nyancat(channel_ctx_t *cctx, const char* cmd, int has_pty) {
+  char *argv[NYANCAT_MAX_ARGS + 1];
+  char *state = 0;
+  char *buf = 0;
+  int argc = 0;
+
   if(cctx->term[0]) {
     setenv("TERM", cctx->term, 1);
   }
 
-  char *argv[] = {"sh", cmd ? "-c" : 0, (char*)cmd, 0};
+  argv[argc++] = "nyancat";
+  if(!has_pty) {
+    argv[argc++] = "-W";
+    argv[argc++] = "40";
+    argv[argc++] = "-H";
+    argv[argc++] = "23";
+    argv[argc++] = "-n";
+  }
 
-  execv(SHELL_PATH, argv);
+  if(cmd && (buf=strdup(cmd))) {
+    for(char *tok=strtok_r(buf, " \t\r\n", &state);
+	tok && argc < NYANCAT_MAX_ARGS;
+	tok=strtok_r(0, " \t\r\n", &state)) {
+      argv[argc++] = tok;
+    }
+  }
+  argv[argc] = 0;
 
-  LOG_PERROR("execv");
-  _exit(127);
+  exit(nyancat_main(argc, argv));
 }
 
 
@@ -84,6 +109,9 @@ sshsrv_exec_shell(channel_ctx_t *cctx, const char* cmd) {
  **/
 static int
 sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
+  /* don't let the child inherit (and later emit) buffered log output */
+  fflush(0);
+
   switch((cctx->pid=sys_fork())) {
   case -1:
     LOG_PERROR("sys_fork");
@@ -105,7 +133,7 @@ sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
       exit(EXIT_FAILURE);
     }
 
-    sshsrv_exec_shell(cctx, cmd);
+    sshsrv_run_nyancat(cctx, cmd, 1);
 
   default:
     if(close(cctx->pty.slave)) {
@@ -132,6 +160,9 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
   int out[2] = {-1, -1};
   int err[2] = {-1, -1};
   pid_t pid = -1;
+
+  /* don't let the child inherit (and later emit) buffered log output */
+  fflush(0);
 
   if(pipe(in)) {
     LOG_PERROR("pipe");
@@ -185,7 +216,7 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
       exit(EXIT_FAILURE);
     }
 
-    sshsrv_exec_shell(cctx, cmd);
+    sshsrv_run_nyancat(cctx, cmd, 0);
 
   } else if(pid > 0) {
     if(close(in[0])) {
@@ -472,7 +503,8 @@ sshsrv_serve_sftp_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
  **/
 static void
 sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
-  int status;
+  int status = 0;
+  pid_t res = 0;
 
   if(cctx->child.stdout != -1) {
     if(ssh_event_add_fd(evt, cctx->child.stdout, POLLIN,
@@ -495,9 +527,21 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
       break;
     }
 
-    if(waitpid(cctx->pid, &status, WNOHANG)) {
+    if((res=waitpid(cctx->pid, &status, WNOHANG))) {
       break;
     }
+  }
+
+  /*
+   * Unregister before closing. With a pty, stdin and stdout are the same
+   * fd (the pty master), and a closed fd left in the event makes every
+   * later ssh_event_dopoll() fail at once.
+   */
+  if(cctx->child.stdout != -1) {
+    ssh_event_remove_fd(evt, cctx->child.stdout);
+  }
+  if(cctx->child.stderr != -1) {
+    ssh_event_remove_fd(evt, cctx->child.stderr);
   }
 
   if(cctx->child.stdin != -1) {
@@ -506,24 +550,35 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
     }
   }
   if(cctx->child.stdout != -1 && cctx->child.stdout != cctx->child.stdin) {
-    ssh_event_remove_fd(evt, cctx->child.stdout);
     if(close(cctx->child.stdout)) {
       LOG_PERROR("close");
     }
   }
   if(cctx->child.stderr != -1 && cctx->child.stdout != cctx->child.stderr) {
-    ssh_event_remove_fd(evt, cctx->child.stderr);
     if(close(cctx->child.stderr)) {
       LOG_PERROR("close");
     }
   }
 
-  if(kill(cctx->pid, 0) < 0 && WIFEXITED(status)) {
-    status = WEXITSTATUS(status);
-    ssh_channel_request_send_exit_status(ch, status);
-
-  } else if (cctx->pid > 0) {
+  /*
+   * The loop above may end before the child has been reaped, e.g. when
+   * the pty master reports EIO because the child just exited. With its
+   * stdio now closed, give the child a moment to exit on its own (SIGHUP
+   * from the pty, SIGPIPE from the pipes), then kill it. Either way, reap
+   * it so that no zombie is left behind.
+   */
+  for(int i=0; !res && i<10; i++) {
+    if(!(res=waitpid(cctx->pid, &status, WNOHANG))) {
+      usleep(100000);
+    }
+  }
+  if(!res) {
     kill(cctx->pid, SIGKILL);
+    res = waitpid(cctx->pid, &status, 0);
+  }
+
+  if(res == cctx->pid && WIFEXITED(status)) {
+    ssh_channel_request_send_exit_status(ch, WEXITSTATUS(status));
   }
 }
 

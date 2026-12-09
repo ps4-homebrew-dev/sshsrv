@@ -15,6 +15,12 @@ else()
   list(APPEND SOURCES src/sys_linux.c)
 endif()
 
-add_executable(sshsrv ${SOURCES})
+target_compile_definitions(nyancat PRIVATE main=nyancat_main)
+
+add_executable(sshsrv ${SOURCES} $<TARGET_OBJECTS:nyancat>)
 target_link_libraries(sshsrv PRIVATE ${LIBRARIES})
 
+
+if(PS4)
+  orbis_add_self(sshsrv)
+endif()
