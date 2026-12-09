@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.10)
 
 project(sshsrv VERSION 1.0 LANGUAGES C)
 
+find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(libssh REQUIRED)
 

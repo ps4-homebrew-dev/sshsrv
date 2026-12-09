@@ -70,13 +70,11 @@ sshsrv_exec_shell(channel_ctx_t *cctx, const char* cmd) {
     setenv("TERM", cctx->term, 1);
   }
 
-  if(cmd) {
-    execl(SHELL_PATH, "sh", "-c", cmd, (char*)0);
-  } else {
-    execl(SHELL_PATH, "sh", (char*)0);
-  }
+  char *argv[] = {"sh", cmd ? "-c" : 0, (char*)cmd, 0};
 
-  LOG_PERROR("execl");
+  execv(SHELL_PATH, argv);
+
+  LOG_PERROR("execv");
   _exit(127);
 }
 

@@ -66,7 +66,8 @@ sys_login_tty(int fd) {
 int
 sys_openpty(int *master, int *slave, char *name,
 	    const struct termios *term, const struct winsize *win) {
-  return openpty(master, slave, name, term, win);
+  return openpty(master, slave, name, (struct termios*)term,
+		 (struct winsize*)win);
 }
 
 
