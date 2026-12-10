@@ -64,6 +64,18 @@ sys_login_tty(int fd) {
 
 
 int
+sys_exec_shell(const char *cmd) {
+  char *argv[] = {"sh", "-c", (char*)cmd, 0};
+
+  if(!cmd) {
+    argv[1] = 0;
+  }
+
+  return execv("/data/busybox.self", argv);
+}
+
+
+int
 sys_openpty(int *master, int *slave, char *name,
 	    const struct termios *term, const struct winsize *win) {
   return openpty(master, slave, name, (struct termios*)term,

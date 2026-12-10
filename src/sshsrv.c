@@ -60,6 +60,22 @@ typedef struct channel_ctx {
 
 
 /**
+ * Execute the given command (or an interactive shell if cmd is NULL) in
+ * the current (child) process. Never returns.
+ **/
+static void
+sshsrv_exec(channel_ctx_t *cctx, const char* cmd) {
+  if(cctx->term[0]) {
+    setenv("TERM", cctx->term, 1);
+  }
+
+  sys_exec_shell(cmd);
+  LOG_PERROR("sys_exec_shell");
+  _exit(127);
+}
+
+
+/**
  * Spawn a new process and attach to a pty, then execute the given command.
  **/
 static int
@@ -88,8 +104,7 @@ sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
       exit(EXIT_FAILURE);
     }
 
-    //TODO: run command
-    exit(EXIT_SUCCESS);
+    sshsrv_exec(cctx, cmd);
 
   default:
     if(close(cctx->pty.slave)) {
@@ -172,8 +187,7 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
       exit(EXIT_FAILURE);
     }
 
-    //TODO: run command
-    exit(EXIT_SUCCESS);
+    sshsrv_exec(cctx, cmd);
 
   } else if(pid > 0) {
     if(close(in[0])) {

@@ -35,6 +35,18 @@ sys_openpty(int *master, int *slave, char *name,
 }
 
 
+int
+sys_exec_shell(const char *cmd) {
+  char *argv[] = {"sh", "-c", (char*)cmd, 0};
+
+  if(!cmd) {
+    argv[1] = 0;
+  }
+
+  return execv("/bin/sh", argv);
+}
+
+
 pid_t
 sys_fork(void) {
   return fork();
