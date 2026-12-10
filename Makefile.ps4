@@ -46,11 +46,9 @@ $(BUSYBOX_DIR)/.config: busybox.config
 	mkdir -p $(BUSYBOX_DIR)
 	sed 's|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH="$(BUSYBOX_PATH)"|' $< > $@
 
-# sched_getaffinity() is not declared, but never linked with our config
 $(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config
 	$(MAKE) -C busybox O=$(abspath $(BUSYBOX_DIR)) CC="$(CC)" LD="$(LD)" \
-		AR="$(AR)" STRIP="$(STRIP)" \
-		EXTRA_CFLAGS="-Wno-implicit-function-declaration" busybox
+		AR="$(AR)" STRIP="$(STRIP)" busybox
 
 $(BUSYBOX_DIR)/busybox.self: $(BUSYBOX_DIR)/busybox
 	$(ELF2SELF) $^ $@
