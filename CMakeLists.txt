@@ -15,9 +15,7 @@ else()
   list(APPEND SOURCES src/sys_linux.c)
 endif()
 
-target_compile_definitions(nyancat PRIVATE main=nyancat_main)
-
-add_executable(sshsrv ${SOURCES} $<TARGET_OBJECTS:nyancat>)
+add_executable(sshsrv ${SOURCES})
 target_link_libraries(sshsrv PRIVATE ${LIBRARIES})
 
 

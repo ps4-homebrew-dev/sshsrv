@@ -35,7 +35,6 @@ along with this program; see the file COPYING. If not, see
 
 
 #define BUF_SIZE 0x1000
-#define NYANCAT_MAX_ARGS 32
 #define SESSION_END (SSH_CLOSED | SSH_CLOSED_ERROR)
 
 
@@ -58,50 +57,6 @@ typedef struct channel_ctx {
   sftp_session sftp;
 } channel_ctx_t;
 
-
-/**
- * Entry point of the bundled nyancat, see src/nyancat/nyancat.c.
- **/
-int nyancat_main(int argc, char **argv);
-
-
-/**
- * Run nyancat in the current (child) process. Words in the command of an
- * exec request are passed to nyancat as arguments, e.g. ssh -t ps4 -- -f 100.
- * Without a pty there is no window size to read, so a 80x24 terminal is
- * assumed and the counter (which depends on the window size) is disabled.
- **/
-static void
-sshsrv_run_nyancat(channel_ctx_t *cctx, const char* cmd, int has_pty) {
-  char *argv[NYANCAT_MAX_ARGS + 1];
-  char *state = 0;
-  char *buf = 0;
-  int argc = 0;
-
-  if(cctx->term[0]) {
-    setenv("TERM", cctx->term, 1);
-  }
-
-  argv[argc++] = "nyancat";
-  if(!has_pty) {
-    argv[argc++] = "-W";
-    argv[argc++] = "40";
-    argv[argc++] = "-H";
-    argv[argc++] = "23";
-    argv[argc++] = "-n";
-  }
-
-  if(cmd && (buf=strdup(cmd))) {
-    for(char *tok=strtok_r(buf, " \t\r\n", &state);
-	tok && argc < NYANCAT_MAX_ARGS;
-	tok=strtok_r(0, " \t\r\n", &state)) {
-      argv[argc++] = tok;
-    }
-  }
-  argv[argc] = 0;
-
-  exit(nyancat_main(argc, argv));
-}
 
 
 /**
@@ -133,7 +88,8 @@ sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
       exit(EXIT_FAILURE);
     }
 
-    sshsrv_run_nyancat(cctx, cmd, 1);
+    //TODO: run command
+    exit(EXIT_SUCCESS);
 
   default:
     if(close(cctx->pty.slave)) {
@@ -216,7 +172,8 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
       exit(EXIT_FAILURE);
     }
 
-    sshsrv_run_nyancat(cctx, cmd, 0);
+    //TODO: run command
+    exit(EXIT_SUCCESS);
 
   } else if(pid > 0) {
     if(close(in[0])) {
