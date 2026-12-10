@@ -1,0 +1,64 @@
+#   Copyright (C) 2026 John Törnblom
+#
+# This file is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; see the file COPYING. If not see
+# <http://www.gnu.org/licenses/>.
+
+PS4_HOST ?= ps4
+PS4_PORT ?= 9021
+
+ifdef PS4_HOMEBREW_SDK
+    include $(PS4_HOMEBREW_SDK)/toolchain/orbis.mk
+else
+    $(error PS4_HOMEBREW_SDK is undefined)
+endif
+
+# busybox is written here at startup, and re-executes itself from here
+BUSYBOX_PATH := /user/temp/busybox.self
+BUSYBOX_DIR  := build/ps4
+
+SRCS := src/main.c src/sshsrv.c src/shell.c src/sys_ps4.c
+
+CFLAGS := -Wall $(shell $(PKG_CONFIG) --cflags libssh) \
+          -DBUSYBOX_PATH='"$(BUSYBOX_PATH)"' \
+          -DBUSYBOX_BIN='"$(BUSYBOX_DIR)/busybox.self"'
+LDLIBS := $(shell $(PKG_CONFIG) --libs libssh) -lcrypto -lz
+
+all: sshsrv.self
+
+sshsrv.elf: $(SRCS) $(BUSYBOX_DIR)/busybox.self
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
+
+sshsrv.self: sshsrv.elf
+	$(ELF2SELF) $^ $@
+
+$(BUSYBOX_DIR)/.config: busybox.config
+	mkdir -p $(BUSYBOX_DIR)
+	sed 's|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH="$(BUSYBOX_PATH)"|' $< > $@
+
+# sched_getaffinity() is not declared, but never linked with our config
+$(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config
+	$(MAKE) -C busybox O=$(abspath $(BUSYBOX_DIR)) CC="$(CC)" LD="$(LD)" \
+		AR="$(AR)" STRIP="$(STRIP)" \
+		EXTRA_CFLAGS="-Wno-implicit-function-declaration" busybox
+
+$(BUSYBOX_DIR)/busybox.self: $(BUSYBOX_DIR)/busybox
+	$(ELF2SELF) $^ $@
+
+clean:
+	rm -rf sshsrv.elf sshsrv.self $(BUSYBOX_DIR)
+
+test: sshsrv.self
+	$(DEPLOY) -h $(PS4_HOST) -p $(PS4_PORT) $^
+
+.PHONY: all clean test

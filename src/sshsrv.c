@@ -31,6 +31,7 @@ along with this program; see the file COPYING. If not, see
 
 #include "log.h"
 #include "sshsrv.h"
+#include "shell.h"
 #include "sys.h"
 
 
@@ -69,8 +70,8 @@ sshsrv_exec(channel_ctx_t *cctx, const char* cmd) {
     setenv("TERM", cctx->term, 1);
   }
 
-  sys_exec_shell(cmd);
-  LOG_PERROR("sys_exec_shell");
+  shell_exec(cmd);
+  LOG_PERROR("shell_exec");
   _exit(127);
 }
 

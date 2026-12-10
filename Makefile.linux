@@ -1,0 +1,46 @@
+#   Copyright (C) 2026 John Törnblom
+#
+# This file is free software; you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; see the file COPYING. If not see
+# <http://www.gnu.org/licenses/>.
+
+CC         ?= cc
+PKG_CONFIG ?= pkg-config
+
+# /tmp is shared, so busybox gets a unique name there
+BUSYBOX_PATH := /tmp/busybox.XXXXXX
+BUSYBOX_DIR  := build/linux
+
+SRCS := src/main.c src/sshsrv.c src/shell.c src/sys_linux.c
+
+CFLAGS := -Wall $(shell $(PKG_CONFIG) --cflags libssh) \
+          -DBUSYBOX_PATH='"$(BUSYBOX_PATH)"' \
+          -DBUSYBOX_BIN='"$(BUSYBOX_DIR)/busybox"'
+LDLIBS := $(shell $(PKG_CONFIG) --libs libssh) -lutil
+
+all: sshsrv
+
+sshsrv: $(SRCS) $(BUSYBOX_DIR)/busybox
+	$(CC) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
+
+$(BUSYBOX_DIR)/.config: busybox.config
+	mkdir -p $(BUSYBOX_DIR)
+	cp $< $@
+
+$(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config
+	$(MAKE) -C busybox O=$(abspath $(BUSYBOX_DIR)) CC="$(CC)" busybox
+
+clean:
+	rm -rf sshsrv $(BUSYBOX_DIR)
+
+.PHONY: all clean

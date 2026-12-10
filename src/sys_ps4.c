@@ -27,6 +27,7 @@ along with this program; see the file COPYING. If not, see
 #include <sys/syscall.h>
 
 #include "log.h"
+#include "shell.h"
 #include "sys.h"
 
 
@@ -62,17 +63,6 @@ sys_login_tty(int fd) {
   return login_tty(fd);
 }
 
-
-int
-sys_exec_shell(const char *cmd) {
-  char *argv[] = {"sh", "-c", (char*)cmd, 0};
-
-  if(!cmd) {
-    argv[1] = 0;
-  }
-
-  return execv("/data/busybox.self", argv);
-}
 
 
 int
@@ -154,6 +144,10 @@ sys_init(int argc, char* argv[]) {
       LOG_PERROR("kill");
     }
     sleep(1);
+  }
+
+  if(shell_init(BUSYBOX_PATH)) {
+    notify("Unable to install %s", BUSYBOX_PATH);
   }
 
   notify("Serving SSH on port %s", "22");

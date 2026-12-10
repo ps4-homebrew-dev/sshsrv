@@ -19,6 +19,7 @@ along with this program; see the file COPYING. If not, see
 #include <unistd.h>
 #include <utmp.h>
 
+#include "shell.h"
 #include "sys.h"
 
 
@@ -35,17 +36,6 @@ sys_openpty(int *master, int *slave, char *name,
 }
 
 
-int
-sys_exec_shell(const char *cmd) {
-  char *argv[] = {"sh", "-c", (char*)cmd, 0};
-
-  if(!cmd) {
-    argv[1] = 0;
-  }
-
-  return execv("/bin/sh", argv);
-}
-
 
 pid_t
 sys_fork(void) {
@@ -55,5 +45,5 @@ sys_fork(void) {
 
 int
 sys_init(int argc, char* argv[]) {
-  return 0;
+  return shell_init(BUSYBOX_PATH);
 }
