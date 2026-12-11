@@ -14,6 +14,7 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "sshsrv.h"
@@ -60,7 +61,9 @@ main(int argc, char* argv[]) {
   const char* host_addr = default_host_addr;
   const char* host_port = default_host_port;
 
-  sys_init(argc, argv);
+  if(sys_init(argc, argv)) {
+    return EXIT_FAILURE;
+  }
 
   while(1) {
     sshsrv_serve(host_addr, host_port, host_rsa_key);

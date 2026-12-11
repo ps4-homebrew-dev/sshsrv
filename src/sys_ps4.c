@@ -140,7 +140,12 @@ sys_init(int argc, char* argv[]) {
   pid_t pid;
 
   syscall(SYS_thr_set_name, -1, "sshsrv.elf");
-  while((pid=find_pid("sshsrv.elf")) > 0) {
+
+  for(int i=0; (pid=find_pid("sshsrv.elf")) > 0; i++) {
+    if(i >= 10) {
+      notify("Unable to kill the running sshsrv (pid %d)", pid);
+      return -1;
+    }
     if(kill(pid, SIGKILL)) {
       LOG_PERROR("kill");
     }
