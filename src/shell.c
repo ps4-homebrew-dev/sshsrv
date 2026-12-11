@@ -37,6 +37,7 @@ extern char **environ;
 
 static char shell_path[PATH_MAX];
 static int shell_fd = -1;
+static int shell_maxfd = 1024;
 
 
 int
@@ -45,8 +46,13 @@ shell_init(const char *path) {
   size_t len = busybox_size;
   size_t n = strlen(path);
   int temp = 0;
+  long maxfd;
   ssize_t r;
   int fd;
+
+  if((maxfd=sysconf(_SC_OPEN_MAX)) > 0) {
+    shell_maxfd = maxfd;
+  }
 
   if(n >= sizeof(shell_path)) {
     errno = ENAMETOOLONG;
@@ -117,6 +123,13 @@ shell_exec(const char *cmd) {
 
   if(!cmd) {
     argv[1] = 0;
+  }
+
+  /* don't pass on the fds of the server or of other sessions */
+  for(int fd=3; fd<shell_maxfd; fd++) {
+    if(fd != shell_fd) {
+      close(fd);
+    }
   }
 
   /* busybox picks the applet from argv[0], so no symlink is needed */
