@@ -1,0 +1,81 @@
+diff --git a/include/libbb.h b/include/libbb.h
+index 01cdb1bdc..c159a5391 100644
+--- a/include/libbb.h
++++ b/include/libbb.h
+@@ -1382,10 +1382,10 @@ uint32_t getopt32long(char **argv, const char *optstring, const char *longopts,
+  * By ~2008, OpenBSD 3.4 was changed to survive glibc-like optind = 0
+  * (to interpret it as if optreset was set).
+  */
+-#if 1 /*def __GLIBC__*/
++#if !defined(__FreeBSD__) /*def __GLIBC__*/
+ #define GETOPT_RESET() (optind = 0)
+ #else /* BSD style */
+-#define GETOPT_RESET() (optind = 1)
++#define GETOPT_RESET() (optreset = 1, optind = 1)
+ #endif
+ 
+ 
+diff --git a/shell/ash.c b/shell/ash.c
+index bbd730770..43bb812b1 100644
+--- a/shell/ash.c
++++ b/shell/ash.c
+@@ -3753,6 +3753,15 @@ setsignal(int signo)
+ 
+ 	if (signo == SIGCHLD)
+ 		new_act = S_CATCH;
++#if defined(__ORBIS__)
++	/* On the PS4, delivering a signal to a handler in a process that was
++	 * forked but has not called execve() may crash it in the kernel.
++	 * So subshells only catch SIGCHLD if they have a trap for it, and
++	 * waitproc() then waits without sigsuspend().
++	 */
++	if (signo == SIGCHLD && !rootshell && !trap[SIGCHLD])
++		new_act = S_DFL;
++#endif
+ 
+ 	t = &sigmode[signo - 1];
+ 	cur_act = *t;
+@@ -4310,6 +4319,21 @@ waitproc(int block, int *status)
+ 		flags |= WUNTRACED;
+ #endif
+ 
++#if defined(__ORBIS__)
++	if (block == DOWAIT_BLOCK_OR_SIG && sigmode[SIGCHLD - 1] != S_CATCH) {
++		/* No SIGCHLD handler (see setsignal()): block in waitpid().
++		 * A caught signal interrupts it and sets pending_sig. */
++		flags &= ~WNOHANG;
++		got_sigchld = 0;
++		do {
++			err = waitpid(-1, status, flags);
++			if (err < 0 && errno == EINTR && pending_sig)
++				return 0;
++		} while (err < 0 && errno == EINTR);
++		return err;
++	}
++#endif
++
+ 	do {
+ 		got_sigchld = 0;
+ 		do
+@@ -4456,6 +4480,11 @@ dowait(int block, struct job *jp)
+ 	if (jp && jp->state != JOBRUNNING)
+ 		block = DOWAIT_NONBLOCK;
+ 
++#if defined(__ORBIS__)
++	/* without a SIGCHLD handler (see setsignal()), always look */
++	if (sigmode[SIGCHLD - 1] != S_CATCH)
++		gotchld = 1;
++#endif
+ 	if (block == DOWAIT_NONBLOCK && !gotchld)
+ 		return 1;
+ 
+@@ -5227,6 +5256,9 @@ forkchild(struct job *jp, union node *n, int mode)
+ 		/* Fall through into clearing traps */
+ 	}
+ 	clear_traps();
++#if defined(__ORBIS__)
++	setsignal(SIGCHLD); /* not caught in subshells, see setsignal() */
++#endif
+ #if JOBS
+ 	/* do job control only in root shell */
+ 	doing_jobctl = 0;

@@ -45,9 +45,17 @@ sshsrv.self: sshsrv.elf
 
 $(BUSYBOX_DIR)/.config: busybox.config
 	mkdir -p $(BUSYBOX_DIR)
-	sed 's|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH="$(BUSYBOX_PATH)"|' $< > $@
+	sed -e 's|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH="$(BUSYBOX_PATH)"|' \
+	    -e 's|^CONFIG_EXTRA_CFLAGS=.*|CONFIG_EXTRA_CFLAGS="-DBB_GLOBAL_CONST= -include $(abspath src/busybox_ps4.h)"|' $< > $@
 
-$(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config
+# PS4 fixes for busybox, applied to the submodule unless already applied
+$(BUSYBOX_DIR)/.patched: patches/busybox.patch
+	mkdir -p $(BUSYBOX_DIR)
+	git -C busybox apply --reverse --check $(abspath $<) 2>/dev/null || \
+		git -C busybox apply $(abspath $<)
+	touch $@
+
+$(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config $(BUSYBOX_DIR)/.patched
 	$(MAKE) -C busybox O=$(abspath $(BUSYBOX_DIR)) CC="$(CC)" LD="$(LD)" \
 		AR="$(AR)" STRIP="$(STRIP)" busybox
 
