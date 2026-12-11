@@ -6,6 +6,10 @@ tools from an embedded [BusyBox](https://busybox.net). It also runs on Linux.
 **Warning:** sshsrv accepts any login, and every copy uses the same host
 key. Only run it on a network you trust.
 
+## Download
+A prebuilt `sshsrv.self` is attached to each
+[release](https://github.com/john-tornblom/sshsrv/releases).
+
 ## Building
 You'll need the [ps4-homebrew-dev SDK](https://github.com/ps4-homebrew-dev/sdk)
 with the libraries from [pacbrew](https://github.com/ps4-homebrew-dev/pacbrew).

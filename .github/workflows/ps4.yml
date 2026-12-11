@@ -1,0 +1,64 @@
+name: ps4
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # the SDK and libraries from this pacbrew release are used for the build
+  PACBREW_VERSION: v0.16.2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        submodules: true
+
+    - name: Install prerequisites
+      run: |
+        sudo apt update
+        sudo apt install llvm-20 clang-20 lld-20 pkg-config
+
+    - name: Install SDK
+      run: |
+        mkdir -p ${{ runner.tool_cache }}/pacbrew
+        curl -sSfL https://github.com/ps4-homebrew-dev/pacbrew/releases/download/${PACBREW_VERSION}/ps4-homebrew-dev.tar.gz \
+          | tar -xz -C ${{ runner.tool_cache }}/pacbrew
+
+    - name: Build
+      run: make
+      env:
+        PS4_HOMEBREW_SDK: ${{ runner.tool_cache }}/pacbrew/opt/ps4-homebrew-sdk
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: sshsrv
+        path: ./sshsrv.self
+        if-no-files-found: error
+
+  release:
+    needs: build
+    permissions:
+      contents: write
+
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sshsrv
+          path: .
+
+      - name: Create GitHub Release (pre-release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          prerelease: true
+          files: sshsrv.self
