@@ -304,11 +304,34 @@ sshsrv_on_data_request(ssh_session ses, ssh_channel ch, void *data, uint32_t len
     return 0;
   }
 
+  // stdin has been closed, drop the data
+  if(cctx->child.stdin == -1) {
+    return len;
+  }
+
   if((n=write(cctx->child.stdin, (char *)data, len)) < 0) {
     LOG_PERROR("write");
   }
 
   return n;
+}
+
+
+/**
+ *
+ **/
+static void
+sshsrv_on_eof(ssh_session ses, ssh_channel ch, void *ctx) {
+  channel_ctx_t* cctx = (channel_ctx_t*)ctx;
+
+  if(cctx->child.stdin == -1 || cctx->child.stdin == cctx->child.stdout) {
+    return;
+  }
+
+  if(close(cctx->child.stdin)) {
+    LOG_PERROR("close");
+  }
+  cctx->child.stdin = -1;
 }
 
 
@@ -588,6 +611,7 @@ sshsrv_serve_session(ssh_event evt, ssh_session ses) {
   ch_cb.channel_shell_request_function     = sshsrv_on_shell_request;
   ch_cb.channel_exec_request_function      = sshsrv_on_exec_request;
   ch_cb.channel_data_function              = sshsrv_on_data_request;
+  ch_cb.channel_eof_function               = sshsrv_on_eof;
   ch_cb.channel_subsystem_request_function = sshsrv_on_subsys_request;
 
   if(ssh_handle_key_exchange(ses) != SSH_OK) {
