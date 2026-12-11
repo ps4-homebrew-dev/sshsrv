@@ -514,6 +514,11 @@ sshsrv_on_pty_request(ssh_session ses, ssh_channel ch, const char *term,
 		     int cols, int rows, int py, int px, void *ctx) {
   channel_ctx_t* cctx = (channel_ctx_t*)ctx;
 
+  // allow only one pty per channel
+  if(cctx->pty.master != -1 || cctx->pid > 0) {
+    return SSH_ERROR;
+  }
+
   cctx->winsize.ws_row    = rows;
   cctx->winsize.ws_col    = cols;
   cctx->winsize.ws_xpixel = px;
