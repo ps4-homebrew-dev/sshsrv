@@ -695,10 +695,40 @@ sshsrv_drain(socket_t fd, ssh_channel ch, int is_stderr) {
 
 
 /**
+ * Name of a signal as used in exit-signal requests.
+ **/
+static const char*
+sshsrv_signame(int sig, char *buf, size_t size) {
+  switch(sig) {
+  case SIGABRT: return "ABRT";
+  case SIGALRM: return "ALRM";
+  case SIGFPE:  return "FPE";
+  case SIGHUP:  return "HUP";
+  case SIGILL:  return "ILL";
+  case SIGINT:  return "INT";
+  case SIGKILL: return "KILL";
+  case SIGPIPE: return "PIPE";
+  case SIGQUIT: return "QUIT";
+  case SIGSEGV: return "SEGV";
+  case SIGTERM: return "TERM";
+  case SIGUSR1: return "USR1";
+  case SIGUSR2: return "USR2";
+  }
+
+  // use same defaults as openssh
+  snprintf(buf, size, "%d@openssh.com", sig);
+
+  return buf;
+}
+
+
+/**
  *
  **/
 static void
 sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
+  char signame[32];
+  const char *sig;
   int status = 0;
   pid_t res = 0;
 
@@ -782,8 +812,16 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
     res = waitpid(cctx->pid, &status, 0);
   }
 
-  if(res == cctx->pid && WIFEXITED(status)) {
+  if(res != cctx->pid) {
+    return;
+  }
+
+  if(WIFEXITED(status)) {
     ssh_channel_request_send_exit_status(ch, WEXITSTATUS(status));
+  } else if(WIFSIGNALED(status)) {
+    sig = sshsrv_signame(WTERMSIG(status), signame, sizeof(signame));
+    ssh_channel_request_send_exit_signal(ch, sig, WCOREDUMP(status) ? 1 : 0,
+					 "", "");
   }
 }
 
