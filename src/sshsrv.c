@@ -45,7 +45,15 @@ along with this program; see the file COPYING. If not, see
  * Keep track of the state of spawned processes.
  **/
 typedef struct channel_ctx {
-    pid_t pid;
+  struct channel_ctx *next;
+  ssh_channel ch;
+  struct ssh_channel_callbacks_struct cb;
+  int outwatch;         // the child's stdout is in the event
+  int errwatch;         // the child's stderr is in the event
+  int outeof;           // the child's stdout reached EOF or failed
+  int erreof;           // the child's stderr reached EOF or failed
+  int done;             // the child has been reaped, and the channel closed
+  pid_t pid;
   struct {
     socket_t master;
     socket_t slave;
@@ -66,6 +74,16 @@ typedef struct channel_ctx {
   char inbuf[BUF_SIZE]; // data for the child's stdin, read from libssh
   size_t inlen;
 } channel_ctx_t;
+
+
+/**
+ * State of an SSH session, which may have several channels.
+ **/
+typedef struct session_ctx {
+  ssh_session ses;
+  ssh_event evt;
+  channel_ctx_t *channels;
+} session_ctx_t;
 
 
 
@@ -403,20 +421,21 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
 
 
 /**
- * When a spawned process emits data to stdout, pass it along to the ssh channel.
+ * Pass output from the child's stdout to the channel.
  **/
 static int
 sshsrv_on_child_stdout(socket_t fd, int revents, void *ctx) {
-  ssh_channel ch = (ssh_channel)ctx;
+  channel_ctx_t* cctx = (channel_ctx_t*)ctx;
   char buf[BUF_SIZE];
-  int n = -1;
+  int n;
 
-  if(ch && (revents & POLLIN)) {
-    if((n=read(fd, buf, BUF_SIZE)) > 0) {
-      if(ssh_channel_write(ch, buf, n) == SSH_ERROR) {
-	return -1;
-      }
+  if((n=read(fd, buf, BUF_SIZE)) > 0) {
+    if(ssh_channel_write(cctx->ch, buf, n) == SSH_ERROR) {
+      return -1;
     }
+  } else if(n == 0 || (errno != EAGAIN && errno != EINTR)) {
+    // removed from the event by the session loop, so it does not spin
+    cctx->outeof = 1;
   }
 
   return n;
@@ -424,20 +443,20 @@ sshsrv_on_child_stdout(socket_t fd, int revents, void *ctx) {
 
 
 /**
- * When a spawned process emits data to stderr, pass it along to the ssh channel.
+ * Pass output from the child's stderr to the channel.
  **/
 static int
 sshsrv_on_child_stderr(socket_t fd, int revents, void *ctx) {
-  ssh_channel ch = (ssh_channel)ctx;
+  channel_ctx_t* cctx = (channel_ctx_t*)ctx;
   char buf[BUF_SIZE];
-  int n = -1;
+  int n;
 
-  if(ch && (revents & POLLIN)) {
-    if((n=read(fd, buf, BUF_SIZE)) > 0) {
-      if(ssh_channel_write_stderr(ch, buf, n) == SSH_ERROR) {
-	return -1;
-      }
+  if((n=read(fd, buf, BUF_SIZE)) > 0) {
+    if(ssh_channel_write_stderr(cctx->ch, buf, n) == SSH_ERROR) {
+      return -1;
     }
+  } else if(n == 0 || (errno != EAGAIN && errno != EINTR)) {
+    cctx->erreof = 1;
   }
 
   return n;
@@ -643,29 +662,48 @@ sshsrv_on_server_no_auth(ssh_session ses, const char *user, void *ctx) {
 
 
 /**
- *
+ * A new session channel, with its own context.
  **/
 static ssh_channel
 sshsrv_on_server_ch_open(ssh_session ses, void *ctx) {
-  ssh_channel* ch = (ssh_channel*)ctx;
+  session_ctx_t* sctx = (session_ctx_t*)ctx;
+  channel_ctx_t* cctx;
 
-  *ch = ssh_channel_new(ses);
-
-  return *ch;
-}
-
-
-/**
- *
- **/
-static void
-sshsrv_serve_sftp_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
-  while(ssh_channel_is_open(ch)) {
-    if(ssh_event_dopoll(evt, -1) == SSH_ERROR) {
-      break;
-    }
+  if(!(cctx=calloc(1, sizeof(channel_ctx_t)))) {
+    LOG_PERROR("calloc");
+    return 0;
   }
+  if(!(cctx->ch=ssh_channel_new(ses))) {
+    LOG_STDERR("ssh_channel_new: %s\n", ssh_get_error(ses));
+    free(cctx);
+    return 0;
+  }
+
+  cctx->evt          = sctx->evt;
+  cctx->pty.master   = -1;
+  cctx->pty.slave    = -1;
+  cctx->child.stdin  = -1;
+  cctx->child.stdout = -1;
+  cctx->child.stderr = -1;
+
+  ssh_callbacks_init(&cctx->cb);
+  cctx->cb.userdata                           = cctx;
+  cctx->cb.channel_pty_request_function       = sshsrv_on_pty_request;
+  cctx->cb.channel_pty_window_change_function = sshsrv_on_pty_resize;
+  cctx->cb.channel_shell_request_function     = sshsrv_on_shell_request;
+  cctx->cb.channel_exec_request_function      = sshsrv_on_exec_request;
+  cctx->cb.channel_data_function              = sshsrv_on_data_request;
+  cctx->cb.channel_eof_function               = sshsrv_on_eof;
+  cctx->cb.channel_subsystem_request_function = sshsrv_on_subsys_request;
+  ssh_set_channel_callbacks(cctx->ch, &cctx->cb);
+
+  cctx->next = sctx->channels;
+  sctx->channels = cctx;
+
+  return cctx->ch;
 }
+
+
 
 
 /**
@@ -727,52 +765,62 @@ sshsrv_signame(int sig, char *buf, size_t size) {
 
 
 /**
- *
+ * Start passing the child's output to the channel.
  **/
 static void
-sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
+sshsrv_watch_child(channel_ctx_t* cctx) {
+  if(cctx->child.stdout != -1 && !cctx->outwatch && !cctx->outeof) {
+    if(ssh_event_add_fd(cctx->evt, cctx->child.stdout, POLLIN,
+			sshsrv_on_child_stdout, cctx) != SSH_OK) {
+      LOG_STDERR("%s\n", "ssh_event_add_fd failed");
+      ssh_channel_close(cctx->ch);
+      return;
+    }
+    cctx->outwatch = 1;
+  }
+
+  if(cctx->child.stderr != -1 && !cctx->errwatch && !cctx->erreof) {
+    if(ssh_event_add_fd(cctx->evt, cctx->child.stderr, POLLIN,
+			sshsrv_on_child_stderr, cctx) != SSH_OK) {
+      LOG_STDERR("%s\n", "ssh_event_add_fd failed");
+      ssh_channel_close(cctx->ch);
+      return;
+    }
+    cctx->errwatch = 1;
+  }
+}
+
+
+/**
+ * Stop passing the child's output to the channel, either for all fds or
+ * only for those that reached EOF.
+ **/
+static void
+sshsrv_unwatch_child(channel_ctx_t* cctx, int all) {
+  if(cctx->outwatch && (all || cctx->outeof)) {
+    ssh_event_remove_fd(cctx->evt, cctx->child.stdout);
+    cctx->outwatch = 0;
+  }
+  if(cctx->errwatch && (all || cctx->erreof)) {
+    ssh_event_remove_fd(cctx->evt, cctx->child.stderr);
+    cctx->errwatch = 0;
+  }
+}
+
+
+/**
+ * The child has exited (res is its pid), or the channel was closed (res is
+ * 0). Pass on the rest of its output and its exit status, then close the
+ * channel.
+ **/
+static void
+sshsrv_end_child(channel_ctx_t* cctx, pid_t res, int status) {
+  ssh_channel ch = cctx->ch;
   char signame[32];
   const char *sig;
-  int status = 0;
-  pid_t res = 0;
 
-  if(cctx->child.stdout != -1) {
-    if(ssh_event_add_fd(evt, cctx->child.stdout, POLLIN,
-			sshsrv_on_child_stdout, ch) != SSH_OK) {
-      fprintf(stderr, "Failed to register stdout to poll context\n");
-      ssh_channel_close(ch);
-    }
-  }
-
-  if(cctx->child.stderr != -1){
-    if (ssh_event_add_fd(evt, cctx->child.stderr, POLLIN,
-			 sshsrv_on_child_stderr, ch) != SSH_OK) {
-      fprintf(stderr, "Failed to register stderr to poll context\n");
-      ssh_channel_close(ch);
-    }
-  }
-
-  while(ssh_channel_is_open(ch)) {
-    if(ssh_event_dopoll(evt, -1) == SSH_ERROR) {
-      break;
-    }
-
-    if(cctx->inheld) {
-      sshsrv_flush_stdin(ch, cctx);
-    }
-
-    if((res=waitpid(cctx->pid, &status, WNOHANG))) {
-      break;
-    }
-  }
-
-  // unregister before closing
-  if(cctx->child.stdout != -1) {
-    ssh_event_remove_fd(evt, cctx->child.stdout);
-  }
-  if(cctx->child.stderr != -1) {
-    ssh_event_remove_fd(evt, cctx->child.stderr);
-  }
+  // unregister before closing, a closed fd in the event breaks every poll
+  sshsrv_unwatch_child(cctx, 1);
 
   if(ssh_channel_is_open(ch)) {
     if(cctx->child.stdout != -1) {
@@ -788,19 +836,19 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
     if(close(cctx->child.stdout)) {
       LOG_PERROR("close");
     }
+    cctx->child.stdout = -1;
   }
-  if(cctx->child.stderr != -1 && cctx->child.stdout != cctx->child.stderr) {
+  if(cctx->child.stderr != -1) {
     if(close(cctx->child.stderr)) {
       LOG_PERROR("close");
     }
+    cctx->child.stderr = -1;
   }
 
   /*
-   * The loop above may end before the child has been reaped, e.g. when
-   * the pty master reports EIO because the child just exited. With its
-   * stdio now closed, give the child a moment to exit on its own (SIGHUP
-   * from the pty, SIGPIPE from the pipes), then kill it. Either way, reap
-   * it so that no zombie is left behind.
+   * With its stdio now closed, give the child a moment to exit on its own
+   * (SIGHUP from the pty, SIGPIPE from the pipes), then kill it. Either
+   * way, reap it so that no zombie is left behind.
    */
   for(int i=0; !res && i<10; i++) {
     if(!(res=waitpid(cctx->pid, &status, WNOHANG))) {
@@ -812,103 +860,14 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
     res = waitpid(cctx->pid, &status, 0);
   }
 
-  if(res != cctx->pid) {
-    return;
-  }
-
-  if(WIFEXITED(status)) {
-    ssh_channel_request_send_exit_status(ch, WEXITSTATUS(status));
-  } else if(WIFSIGNALED(status)) {
-    sig = sshsrv_signame(WTERMSIG(status), signame, sizeof(signame));
-    ssh_channel_request_send_exit_signal(ch, sig, WCOREDUMP(status) ? 1 : 0,
-					 "", "");
-  }
-}
-
-
-/**
- *
- **/
-static void
-sshsrv_serve_session(ssh_event evt, ssh_session ses) {
-  struct ssh_server_callbacks_struct srv_cb = {0};
-  struct ssh_channel_callbacks_struct ch_cb = {0};
-  channel_ctx_t cctx = {0};
-  ssh_channel ch = 0;
-
-  ssh_callbacks_init(&srv_cb);
-  srv_cb.userdata                              = &ch;
-  srv_cb.auth_none_function                    = sshsrv_on_server_no_auth;
-  srv_cb.auth_password_function                = sshsrv_on_server_pw_auth;
-  srv_cb.auth_pubkey_function                  = sshsrv_on_server_pk_auth;
-  srv_cb.channel_open_request_session_function = sshsrv_on_server_ch_open;
-  ssh_set_server_callbacks(ses, &srv_cb);
-
-  cctx.pid           = 0;
-  cctx.sftp          = 0;
-  cctx.pty.master   = -1;
-  cctx.pty.slave    = -1;
-  cctx.child.stdin  = -1;
-  cctx.child.stdout = -1;
-  cctx.child.stderr = -1;
-  cctx.evt          = evt;
-
-  ssh_callbacks_init(&ch_cb);
-  ch_cb.userdata                           = &cctx;
-  ch_cb.channel_pty_request_function       = sshsrv_on_pty_request;
-  ch_cb.channel_pty_window_change_function = sshsrv_on_pty_resize;
-  ch_cb.channel_shell_request_function     = sshsrv_on_shell_request;
-  ch_cb.channel_exec_request_function      = sshsrv_on_exec_request;
-  ch_cb.channel_data_function              = sshsrv_on_data_request;
-  ch_cb.channel_eof_function               = sshsrv_on_eof;
-  ch_cb.channel_subsystem_request_function = sshsrv_on_subsys_request;
-
-  if(ssh_handle_key_exchange(ses) != SSH_OK) {
-    LOG_STDERR("ssh_handle_key_exchange: %s\n", ssh_get_error(ses));
-    return;
-  }
-
-  // authenticate
-  ssh_event_add_session(evt, ses);
-  ssh_set_auth_methods(ses, SSH_AUTH_METHOD_NONE | SSH_AUTH_METHOD_PASSWORD |
-		       SSH_AUTH_METHOD_PUBLICKEY);
-  while(!ch) {
-    if(ssh_event_dopoll(evt, 100) == SSH_ERROR) {
-      LOG_STDERR("ssh_event_dopoll: %s\n", ssh_get_error(ses));
-      return;
+  if(res == cctx->pid && ssh_channel_is_open(ch)) {
+    if(WIFEXITED(status)) {
+      ssh_channel_request_send_exit_status(ch, WEXITSTATUS(status));
+    } else if(WIFSIGNALED(status)) {
+      sig = sshsrv_signame(WTERMSIG(status), signame, sizeof(signame));
+      ssh_channel_request_send_exit_signal(ch, sig, WCOREDUMP(status) ? 1 : 0,
+					   "", "");
     }
-    if(ssh_get_status(ses) & SESSION_END) {
-      return;
-    }
-  }
-
-  ssh_set_channel_callbacks(ch, &ch_cb);
-  while(!cctx.pid && !cctx.sftp) {
-    if(ssh_event_dopoll(evt, -1) == SSH_ERROR) {
-      ssh_channel_close(ch);
-      break;
-    }
-    if(!ssh_channel_is_open(ch) || (ssh_get_status(ses) & SESSION_END)) {
-      break;
-    }
-  }
-
-  // the client went away before asking for a command
-  if(!cctx.pid && !cctx.sftp) {
-    if(cctx.pty.master != -1 && close(cctx.pty.master)) {
-      LOG_PERROR("close");
-    }
-    if(cctx.pty.slave != -1 && close(cctx.pty.slave)) {
-      LOG_PERROR("close");
-    }
-    return;
-  }
-
-  if(cctx.sftp) {
-    sshsrv_serve_sftp_channel(evt, ch, &cctx);
-    return;
-  } else {
-    sshsrv_serve_child_channel(evt, ch, &cctx);
   }
 
   if(ssh_channel_is_open(ch)) {
@@ -916,14 +875,117 @@ sshsrv_serve_session(ssh_event evt, ssh_session ses) {
     ssh_channel_close(ch);
   }
 
-  for (int i=0; i<50; i++) {
-    if(ssh_get_status(ses) & SSH_CLOSED) {
-      return;
+  cctx->done = 1;
+}
+
+
+/**
+ * Serve one channel for one round of the session loop. Returns non-zero
+ * once the channel is finished and its context can be freed.
+ **/
+static int
+sshsrv_serve_channel(channel_ctx_t* cctx) {
+  int status = 0;
+  pid_t res;
+
+  if(cctx->pid > 0 && !cctx->done) {
+    sshsrv_watch_child(cctx);
+    sshsrv_unwatch_child(cctx, 0);
+
+    if(cctx->inheld) {
+      sshsrv_flush_stdin(cctx->ch, cctx);
     }
-    if(ssh_get_status(ses) & SSH_CLOSED_ERROR) {
-      return;
+
+    if((res=waitpid(cctx->pid, &status, WNOHANG))) {
+      sshsrv_end_child(cctx, res, status);
+    } else if(!ssh_channel_is_open(cctx->ch)) {
+      sshsrv_end_child(cctx, 0, 0);
     }
-    ssh_event_dopoll(evt, 100);
+  }
+
+  return !ssh_channel_is_open(cctx->ch) && (cctx->pid <= 0 || cctx->done);
+}
+
+
+/**
+ * Release a channel and its context. A child that is still running is
+ * ended first.
+ **/
+static void
+sshsrv_free_channel(channel_ctx_t* cctx) {
+  if(cctx->pid > 0 && !cctx->done) {
+    sshsrv_end_child(cctx, 0, 0);
+  }
+
+  // a pty that was requested, but never used by a child
+  if(cctx->pid <= 0) {
+    if(cctx->pty.master != -1 && close(cctx->pty.master)) {
+      LOG_PERROR("close");
+    }
+    if(cctx->pty.slave != -1 && close(cctx->pty.slave)) {
+      LOG_PERROR("close");
+    }
+  }
+
+  if(cctx->sftp) {
+    sftp_server_free(cctx->sftp);
+  }
+
+  ssh_channel_free(cctx->ch);
+  free(cctx);
+}
+
+
+/**
+ * Serve all channels of a session, until the client disconnects.
+ **/
+static void
+sshsrv_serve_session(ssh_event evt, ssh_session ses) {
+  struct ssh_server_callbacks_struct srv_cb = {0};
+  session_ctx_t sctx = {0};
+  channel_ctx_t **pp;
+  channel_ctx_t *cctx;
+
+  sctx.ses = ses;
+  sctx.evt = evt;
+
+  ssh_callbacks_init(&srv_cb);
+  srv_cb.userdata                              = &sctx;
+  srv_cb.auth_none_function                    = sshsrv_on_server_no_auth;
+  srv_cb.auth_password_function                = sshsrv_on_server_pw_auth;
+  srv_cb.auth_pubkey_function                  = sshsrv_on_server_pk_auth;
+  srv_cb.channel_open_request_session_function = sshsrv_on_server_ch_open;
+  ssh_set_server_callbacks(ses, &srv_cb);
+
+  if(ssh_handle_key_exchange(ses) != SSH_OK) {
+    LOG_STDERR("ssh_handle_key_exchange: %s\n", ssh_get_error(ses));
+    return;
+  }
+
+  ssh_event_add_session(evt, ses);
+  ssh_set_auth_methods(ses, SSH_AUTH_METHOD_NONE | SSH_AUTH_METHOD_PASSWORD |
+		       SSH_AUTH_METHOD_PUBLICKEY);
+
+  // the timeout bounds how long a child that exits without closing its
+  // output (e.g. because a background job keeps it open) goes unnoticed
+  while(!(ssh_get_status(ses) & SESSION_END)) {
+    if(ssh_event_dopoll(evt, 1000) == SSH_ERROR) {
+      break;
+    }
+
+    for(pp=&sctx.channels; (cctx=*pp);) {
+      if(sshsrv_serve_channel(cctx)) {
+	*pp = cctx->next;
+	sshsrv_free_channel(cctx);
+      } else {
+	pp = &cctx->next;
+      }
+    }
+  }
+
+  while((cctx=sctx.channels)) {
+    sctx.channels = cctx->next;
+    sshsrv_free_channel(cctx);
   }
 }
 

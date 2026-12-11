@@ -31,7 +31,8 @@ SRCS := src/main.c src/sshsrv.c src/shell.c src/sys_ps4.c
 
 CFLAGS := -Wall $(shell $(PKG_CONFIG) --cflags libssh) \
           -DBUSYBOX_PATH='"$(BUSYBOX_PATH)"' \
-          -DBUSYBOX_BIN='"$(BUSYBOX_DIR)/busybox.self"'
+          -DBUSYBOX_BIN='"$(BUSYBOX_DIR)/busybox.self"' \
+          -DWITH_SERVER
 LDLIBS := $(shell $(PKG_CONFIG) --libs libssh) -lcrypto -lz
 
 all: sshsrv.self

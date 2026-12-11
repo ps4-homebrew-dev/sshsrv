@@ -25,7 +25,8 @@ SRCS := src/main.c src/sshsrv.c src/shell.c src/sys_linux.c
 
 CFLAGS := -Wall $(shell $(PKG_CONFIG) --cflags libssh) \
           -DBUSYBOX_PATH='"$(BUSYBOX_PATH)"' \
-          -DBUSYBOX_BIN='"$(BUSYBOX_DIR)/busybox"'
+          -DBUSYBOX_BIN='"$(BUSYBOX_DIR)/busybox"' \
+          -DWITH_SERVER
 LDLIBS := $(shell $(PKG_CONFIG) --libs libssh) -lutil
 
 all: sshsrv
