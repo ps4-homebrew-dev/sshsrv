@@ -60,10 +60,10 @@ typedef struct channel_ctx {
   char envterm[70];
   sftp_session sftp;
   ssh_event evt;
-  int eof;              /* the client will send no more data */
-  int inheld;           /* libssh holds data that the child has yet to read */
-  int inwatch;          /* waiting for the child's stdin to become writable */
-  char inbuf[BUF_SIZE]; /* data for the child's stdin, read from libssh */
+  int eof;              // the client will send no more data
+  int inheld;           // libssh holds data that the child has yet to read
+  int inwatch;          // waiting for the child's stdin to become writable
+  char inbuf[BUF_SIZE]; // data for the child's stdin, read from libssh
   size_t inlen;
 } channel_ctx_t;
 
@@ -296,7 +296,7 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
     return SSH_ERROR;
   }
 
-  /* don't let the child inherit (and later emit) buffered log output */
+  // don't let the child inherit (and later emit) buffered log output
   fflush(0);
 
   if(pipe(in)) {
@@ -467,7 +467,7 @@ sshsrv_on_data_request(ssh_session ses, ssh_channel ch, void *data, uint32_t len
     return len;
   }
 
-  /* earlier data is still waiting, keep this in libssh too */
+  // earlier data is still waiting
   if(cctx->inheld) {
     return 0;
   }
@@ -480,8 +480,7 @@ sshsrv_on_data_request(ssh_session ses, ssh_channel ch, void *data, uint32_t len
     n = 0;
   }
 
-  /* the child is not reading right now: leave the rest in libssh, which
-     also stops the client from sending more, and write it later */
+  // the child is not reading right now
   if(n < len) {
     cctx->inheld = 1;
   }
@@ -499,7 +498,7 @@ sshsrv_on_eof(ssh_session ses, ssh_channel ch, void *ctx) {
 
   cctx->eof = 1;
 
-  /* if data is still pending, sshsrv_flush_stdin() closes stdin later */
+  // if data is still pending, sshsrv_flush_stdin() closes stdin later
   if(!cctx->inheld) {
     sshsrv_close_stdin(cctx);
   }
@@ -767,11 +766,7 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
     }
   }
 
-  /*
-   * Unregister before closing. With a pty, stdin and stdout are the same
-   * fd (the pty master), and a closed fd left in the event makes every
-   * later ssh_event_dopoll() fail at once.
-   */
+  // unregister before closing
   if(cctx->child.stdout != -1) {
     ssh_event_remove_fd(evt, cctx->child.stdout);
   }
