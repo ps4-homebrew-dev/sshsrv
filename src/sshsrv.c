@@ -57,23 +57,160 @@ typedef struct channel_ctx {
   } child;
   struct winsize winsize;
   char term[64];
+  char envterm[70];
   sftp_session sftp;
+  ssh_event evt;
+  int eof;              /* the client will send no more data */
+  int inheld;           /* libssh holds data that the child has yet to read */
+  int inwatch;          /* waiting for the child's stdin to become writable */
+  char inbuf[BUF_SIZE]; /* data for the child's stdin, read from libssh */
+  size_t inlen;
 } channel_ctx_t;
 
 
 
 /**
- * Execute the given command (or an interactive shell if cmd is NULL) in
- * the current (child) process. Never returns.
+ * Set O_NONBLOCK on the given fd.
  **/
-static void
-sshsrv_exec(channel_ctx_t *cctx, const char* cmd) {
-  if(cctx->term[0]) {
-    setenv("TERM", cctx->term, 1);
+static int
+sshsrv_set_nonblock(int fd) {
+  int flags;
+
+  if((flags=fcntl(fd, F_GETFL)) == -1 ||
+     fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+    LOG_PERROR("fcntl");
+    return -1;
   }
 
-  shell_exec(cmd);
-  LOG_PERROR("shell_exec");
+  return 0;
+}
+
+
+/**
+ * Called when the child's stdin becomes writable. NOP.
+ **/
+static int
+sshsrv_on_child_stdin(socket_t fd, int revents, void *ctx) {
+  return 0;
+}
+
+
+/**
+ * Start or stop waiting for the child's stdin to become writable.
+ **/
+static void
+sshsrv_watch_stdin(channel_ctx_t *cctx, int on) {
+  if(on && !cctx->inwatch) {
+    if(ssh_event_add_fd(cctx->evt, cctx->child.stdin, POLLOUT,
+			sshsrv_on_child_stdin, cctx) != SSH_OK) {
+      LOG_STDERR("%s\n", "ssh_event_add_fd failed");
+      return;
+    }
+    cctx->inwatch = 1;
+  } else if(!on && cctx->inwatch) {
+    ssh_event_remove_fd(cctx->evt, cctx->child.stdin);
+    cctx->inwatch = 0;
+  }
+}
+
+
+/**
+ * Close the child's stdin, and drop any data still pending for it.
+ **/
+static void
+sshsrv_close_stdin(channel_ctx_t *cctx) {
+  if(cctx->child.stdin == -1) {
+    return;
+  }
+
+  sshsrv_watch_stdin(cctx, 0);
+  if(close(cctx->child.stdin)) {
+    LOG_PERROR("close");
+  }
+  cctx->child.stdin = -1;
+  cctx->inheld = 0;
+  cctx->inlen = 0;
+}
+
+
+/**
+ * Write the data that libssh holds for the child's stdin, as much as the
+ * child accepts right now. Called from the session loop, not from a libssh
+ * callback, since reading from the channel also handles incoming packets.
+ **/
+static void
+sshsrv_flush_stdin(ssh_channel ch, channel_ctx_t *cctx) {
+  ssize_t n;
+
+  while(cctx->child.stdin != -1) {
+    if(!cctx->inlen) {
+      n = ssh_channel_read_nonblocking(ch, cctx->inbuf, sizeof(cctx->inbuf), 0);
+      if(n <= 0) {
+	cctx->inheld = 0;
+	sshsrv_watch_stdin(cctx, 0);
+	if(cctx->eof) {
+	  sshsrv_close_stdin(cctx);
+	}
+	return;
+      }
+      cctx->inlen = n;
+    }
+
+    if((n=write(cctx->child.stdin, cctx->inbuf, cctx->inlen)) < 0) {
+      if(errno == EAGAIN || errno == EWOULDBLOCK) {
+	sshsrv_watch_stdin(cctx, 1);
+      } else {
+	sshsrv_close_stdin(cctx);
+      }
+      return;
+    }
+
+    memmove(cctx->inbuf, cctx->inbuf + n, cctx->inlen - n);
+    cctx->inlen -= n;
+  }
+}
+
+
+/**
+ * Build the environment for a child: the one of the server, with TERM from
+ * the pty request. This is done before fork(), since the child of a
+ * threaded process must not allocate memory. Free the result with free().
+ **/
+static char**
+sshsrv_env(channel_ctx_t *cctx) {
+  extern char **environ;
+  char **envp;
+  size_t n = 0;
+
+  while(environ[n]) {
+    n++;
+  }
+  if(!(envp=calloc(n + 2, sizeof(char*)))) {
+    LOG_PERROR("calloc");
+    return 0;
+  }
+
+  n = 0;
+  for(char **e=environ; *e; e++) {
+    if(strncmp(*e, "TERM=", 5)) {
+      envp[n++] = *e;
+    }
+  }
+  if(cctx->term[0]) {
+    snprintf(cctx->envterm, sizeof(cctx->envterm), "TERM=%s", cctx->term);
+    envp[n++] = cctx->envterm;
+  }
+
+  return envp;
+}
+
+
+/**
+ * Execute the given command (or an interactive shell if cmd is NULL).
+ **/
+static void
+sshsrv_exec(const char* cmd, char **envp) {
+  shell_exec(cmd, envp);
   _exit(127);
 }
 
@@ -83,12 +220,24 @@ sshsrv_exec(channel_ctx_t *cctx, const char* cmd) {
  **/
 static int
 sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
-  /* don't let the child inherit (and later emit) buffered log output */
+  char **envp;
+
+  if(!(envp=sshsrv_env(cctx))) {
+    return SSH_ERROR;
+  }
+
+  // don't let the child inherit (and later emit) buffered log output
   fflush(0);
 
-  switch((cctx->pid=sys_fork())) {
+  cctx->pid = sys_fork();
+  if(cctx->pid) {
+    free(envp);
+  }
+
+  switch(cctx->pid) {
   case -1:
     LOG_PERROR("sys_fork");
+    cctx->pid = 0;
     if(close(cctx->pty.master)) {
       LOG_PERROR("close");
     }
@@ -99,15 +248,13 @@ sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
 
   case 0:
     if(close(cctx->pty.master)) {
-      LOG_PERROR("close");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
     if(sys_login_tty(cctx->pty.slave)) {
-      LOG_PERROR("sys_login_tty");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
 
-    sshsrv_exec(cctx, cmd);
+    sshsrv_exec(cmd, envp);
 
   default:
     if(close(cctx->pty.slave)) {
@@ -117,8 +264,17 @@ sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
       }
       return SSH_ERROR;
     }
-    cctx->child.stdin  = cctx->pty.master;
+
+    if((cctx->child.stdin=dup(cctx->pty.master)) < 0) {
+      LOG_PERROR("dup");
+      if(close(cctx->pty.master)) {
+	LOG_PERROR("close");
+      }
+      return SSH_ERROR;
+    }
+
     cctx->child.stdout = cctx->pty.master;
+    sshsrv_set_nonblock(cctx->child.stdin);
   }
 
   return SSH_OK;
@@ -133,7 +289,12 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
   int in[2] = {-1, -1};
   int out[2] = {-1, -1};
   int err[2] = {-1, -1};
+  char **envp = 0;
   pid_t pid = -1;
+
+  if(!(envp=sshsrv_env(cctx))) {
+    return SSH_ERROR;
+  }
 
   /* don't let the child inherit (and later emit) buffered log output */
   fflush(0);
@@ -152,47 +313,39 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
 
   } else if(!pid) {
     if(close(in[1])) {
-      LOG_PERROR("close");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
     if(close(out[0])) {
-      LOG_PERROR("close");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
     if(close(err[0])) {
-      LOG_PERROR("close");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
 
     if(dup2(in[0], STDIN_FILENO) < 0) {
-      LOG_PERROR("dup2");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
     if(dup2(out[1], STDOUT_FILENO) < 0) {
-      LOG_PERROR("dup2");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
     if(dup2(err[1], STDERR_FILENO) < 0) {
-      LOG_PERROR("dup2");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
 
     if(close(in[0])) {
-      LOG_PERROR("close");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
     if(close(out[1])) {
-      LOG_PERROR("close");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
     if(close(err[1])) {
-      LOG_PERROR("close");
-      exit(EXIT_FAILURE);
+      _exit(EXIT_FAILURE);
     }
 
-    sshsrv_exec(cctx, cmd);
+    sshsrv_exec(cmd, envp);
 
   } else if(pid > 0) {
+    free(envp);
     if(close(in[0])) {
       LOG_PERROR("close");
     }
@@ -207,9 +360,12 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
     cctx->child.stdin = in[1];
     cctx->child.stdout = out[0];
     cctx->child.stderr = err[0];
+    sshsrv_set_nonblock(cctx->child.stdin);
 
     return SSH_OK;
   }
+
+  free(envp);
 
   if(in[0] != -1) {
     if(close(in[0])) {
@@ -311,8 +467,23 @@ sshsrv_on_data_request(ssh_session ses, ssh_channel ch, void *data, uint32_t len
     return len;
   }
 
+  /* earlier data is still waiting, keep this in libssh too */
+  if(cctx->inheld) {
+    return 0;
+  }
+
   if((n=write(cctx->child.stdin, (char *)data, len)) < 0) {
-    LOG_PERROR("write");
+    if(errno != EAGAIN && errno != EWOULDBLOCK) {
+      sshsrv_close_stdin(cctx);
+      return len;
+    }
+    n = 0;
+  }
+
+  /* the child is not reading right now: leave the rest in libssh, which
+     also stops the client from sending more, and write it later */
+  if(n < len) {
+    cctx->inheld = 1;
   }
 
   return n;
@@ -326,14 +497,12 @@ static void
 sshsrv_on_eof(ssh_session ses, ssh_channel ch, void *ctx) {
   channel_ctx_t* cctx = (channel_ctx_t*)ctx;
 
-  if(cctx->child.stdin == -1 || cctx->child.stdin == cctx->child.stdout) {
-    return;
-  }
+  cctx->eof = 1;
 
-  if(close(cctx->child.stdin)) {
-    LOG_PERROR("close");
+  /* if data is still pending, sshsrv_flush_stdin() closes stdin later */
+  if(!cctx->inheld) {
+    sshsrv_close_stdin(cctx);
   }
-  cctx->child.stdin = -1;
 }
 
 
@@ -554,6 +723,10 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
       break;
     }
 
+    if(cctx->inheld) {
+      sshsrv_flush_stdin(ch, cctx);
+    }
+
     if((res=waitpid(cctx->pid, &status, WNOHANG))) {
       break;
     }
@@ -580,12 +753,8 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
     }
   }
 
-  if(cctx->child.stdin != -1) {
-    if(close(cctx->child.stdin)) {
-      LOG_PERROR("close");
-    }
-  }
-  if(cctx->child.stdout != -1 && cctx->child.stdout != cctx->child.stdin) {
+  sshsrv_close_stdin(cctx);
+  if(cctx->child.stdout != -1) {
     if(close(cctx->child.stdout)) {
       LOG_PERROR("close");
     }
@@ -644,6 +813,7 @@ sshsrv_serve_session(ssh_event evt, ssh_session ses) {
   cctx.child.stdin  = -1;
   cctx.child.stdout = -1;
   cctx.child.stderr = -1;
+  cctx.evt          = evt;
 
   ssh_callbacks_init(&ch_cb);
   ch_cb.userdata                           = &cctx;
@@ -751,32 +921,31 @@ sshsrv_serve(const char* bind_addr, const char* bind_port,
   ssh_session ses;
   ssh_bind bnd;
   pthread_t trd;
-  ssh_key key;
   int err;
+
+  signal(SIGPIPE, SIG_IGN);
 
   if((err=ssh_init()) < 0) {
     LOG_STDERR("ssh_init: %d\n", err);
     return -1;
   }
 
-  if((err=ssh_pki_import_privkey_base64(host_rsa_key, 0,
-    0, 0, &key)) != SSH_OK) {
-    LOG_STDERR("ssh_pki_import_privkey_base64: %d\n", err);
-    return -1;
-  }
-
   if(!((bnd=ssh_bind_new()))) {
     LOG_PERROR("ssh_bind_new");
+    ssh_finalize();
     return -1;
   }
 
   ssh_bind_options_set(bnd, SSH_BIND_OPTIONS_BINDADDR, bind_addr);
   ssh_bind_options_set(bnd, SSH_BIND_OPTIONS_BINDPORT_STR, bind_port);
   ssh_bind_options_set(bnd, SSH_BIND_OPTIONS_HOSTKEY, "ssh-rsa");
-  ssh_bind_options_set(bnd, SSH_BIND_OPTIONS_IMPORT_KEY, key);
 
-  if(ssh_bind_listen(bnd) < 0) {
+  if(ssh_bind_options_set(bnd, SSH_BIND_OPTIONS_IMPORT_KEY_STR,
+			  host_rsa_key) != SSH_OK ||
+     ssh_bind_listen(bnd) < 0) {
     LOG_STDERR("ssh_bind_listen: %s\n", ssh_get_error(bnd));
+    ssh_bind_free(bnd);
+    ssh_finalize();
     return -1;
   }
 

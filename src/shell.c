@@ -17,6 +17,7 @@ along with this program; see the file COPYING. If not, see
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,9 +31,6 @@ along with this program; see the file COPYING. If not, see
 
 
 INCASSET(busybox, BUSYBOX_BIN);
-
-
-extern char **environ;
 
 
 static char shell_path[PATH_MAX];
@@ -118,23 +116,24 @@ shell_init(const char *path) {
 
 
 int
-shell_exec(const char *cmd) {
+shell_exec(const char *cmd, char **envp) {
+  struct sigaction sa = {.sa_handler = SIG_DFL};
   char *argv[] = {"sh", "-c", (char*)cmd, 0};
 
   if(!cmd) {
     argv[1] = 0;
   }
 
-  /* don't pass on the fds of the server or of other sessions */
+  sigaction(SIGPIPE, &sa, 0);
+
   for(int fd=3; fd<shell_maxfd; fd++) {
     if(fd != shell_fd) {
       close(fd);
     }
   }
 
-  /* busybox picks the applet from argv[0], so no symlink is needed */
   if(shell_fd >= 0) {
-    return fexecve(shell_fd, argv, environ);
+    return fexecve(shell_fd, argv, envp);
   }
 
   if(!shell_path[0]) {
@@ -142,5 +141,5 @@ shell_exec(const char *cmd) {
     return -1;
   }
 
-  return execv(shell_path, argv);
+  return execve(shell_path, argv, envp);
 }

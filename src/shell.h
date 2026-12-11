@@ -18,4 +18,4 @@ along with this program; see the file COPYING. If not, see
 
 
 int shell_init(const char *path);
-int shell_exec(const char *cmd);
+int shell_exec(const char *cmd, char **envp);
