@@ -14,6 +14,7 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -36,6 +37,7 @@ along with this program; see the file COPYING. If not, see
 
 
 #define BUF_SIZE 0x1000
+#define DRAIN_MAX 0x1000000
 #define SESSION_END (SSH_CLOSED | SSH_CLOSED_ERROR)
 
 
@@ -497,6 +499,36 @@ sshsrv_serve_sftp_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
  *
  **/
 static void
+sshsrv_drain(socket_t fd, ssh_channel ch, int is_stderr) {
+  char buf[BUF_SIZE];
+  size_t total = 0;
+  ssize_t n;
+  int flags;
+
+  if((flags=fcntl(fd, F_GETFL)) == -1 ||
+     fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+    LOG_PERROR("fcntl");
+    return;
+  }
+
+  while(total < DRAIN_MAX && (n=read(fd, buf, sizeof(buf))) > 0) {
+    if(is_stderr) {
+      n = ssh_channel_write_stderr(ch, buf, n);
+    } else {
+      n = ssh_channel_write(ch, buf, n);
+    }
+    if(n == SSH_ERROR) {
+      return;
+    }
+    total += n;
+  }
+}
+
+
+/**
+ *
+ **/
+static void
 sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
   int status = 0;
   pid_t res = 0;
@@ -537,6 +569,15 @@ sshsrv_serve_child_channel(ssh_event evt, ssh_channel ch, channel_ctx_t* cctx) {
   }
   if(cctx->child.stderr != -1) {
     ssh_event_remove_fd(evt, cctx->child.stderr);
+  }
+
+  if(ssh_channel_is_open(ch)) {
+    if(cctx->child.stdout != -1) {
+      sshsrv_drain(cctx->child.stdout, ch, 0);
+    }
+    if(cctx->child.stderr != -1) {
+      sshsrv_drain(cctx->child.stderr, ch, 1);
+    }
   }
 
   if(cctx->child.stdin != -1) {
