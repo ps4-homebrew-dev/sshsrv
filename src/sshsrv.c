@@ -669,6 +669,9 @@ sshsrv_serve_session(ssh_event evt, ssh_session ses) {
       LOG_STDERR("ssh_event_dopoll: %s\n", ssh_get_error(ses));
       return;
     }
+    if(ssh_get_status(ses) & SESSION_END) {
+      return;
+    }
   }
 
   ssh_set_channel_callbacks(ch, &ch_cb);
@@ -677,6 +680,20 @@ sshsrv_serve_session(ssh_event evt, ssh_session ses) {
       ssh_channel_close(ch);
       break;
     }
+    if(!ssh_channel_is_open(ch) || (ssh_get_status(ses) & SESSION_END)) {
+      break;
+    }
+  }
+
+  // the client went away before asking for a command
+  if(!cctx.pid && !cctx.sftp) {
+    if(cctx.pty.master != -1 && close(cctx.pty.master)) {
+      LOG_PERROR("close");
+    }
+    if(cctx.pty.slave != -1 && close(cctx.pty.slave)) {
+      LOG_PERROR("close");
+    }
+    return;
   }
 
   if(cctx.sftp) {
