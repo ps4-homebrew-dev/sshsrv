@@ -23,8 +23,6 @@ struct termios;
 
 int sys_init(int argc, char* argv[]);
 
-pid_t sys_fork(void);
-
 int sys_login_tty(int fd);
 
 int sys_openpty(int *master, int *slave, char *name,

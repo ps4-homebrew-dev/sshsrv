@@ -37,12 +37,6 @@ sys_openpty(int *master, int *slave, char *name,
 
 
 
-pid_t
-sys_fork(void) {
-  return fork();
-}
-
-
 int
 sys_init(int argc, char* argv[]) {
   return shell_init(BUSYBOX_PATH);

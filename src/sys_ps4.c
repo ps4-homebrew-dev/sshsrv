@@ -40,24 +40,6 @@ typedef struct notify_request {
 int sceKernelSendNotificationRequest(int, notify_request_t*, size_t, int);
 
 
-static int
-sys_budget_set(long budget) {
-  return syscall(0x23b, budget);
-}
-
-
-pid_t
-sys_fork(void) {
-  pid_t pid;
-
-  if(!(pid=fork())) {
-    sys_budget_set(0);
-  }
-
-  return pid;
-}
-
-
 int
 sys_login_tty(int fd) {
   return login_tty(fd);

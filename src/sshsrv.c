@@ -247,14 +247,14 @@ sshsrv_spawn_pty(channel_ctx_t *cctx, const char* cmd) {
   // don't let the child inherit (and later emit) buffered log output
   fflush(0);
 
-  cctx->pid = sys_fork();
+  cctx->pid = fork();
   if(cctx->pid) {
     free(envp);
   }
 
   switch(cctx->pid) {
   case -1:
-    LOG_PERROR("sys_fork");
+    LOG_PERROR("fork");
     cctx->pid = 0;
     if(close(cctx->pty.master)) {
       LOG_PERROR("close");
@@ -326,8 +326,8 @@ sshsrv_spawn_nopty(channel_ctx_t *cctx, const char* cmd) {
   } else if(pipe(err)) {
     LOG_PERROR("pipe");
 
-  } else if((pid=sys_fork()) < 0) {
-    LOG_PERROR("sys_fork");
+  } else if((pid=fork()) < 0) {
+    LOG_PERROR("fork");
 
   } else if(!pid) {
     if(close(in[1])) {
