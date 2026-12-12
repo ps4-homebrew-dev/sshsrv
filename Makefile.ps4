@@ -46,16 +46,14 @@ sshsrv.self: sshsrv.elf
 $(BUSYBOX_DIR)/.config: busybox.config
 	mkdir -p $(BUSYBOX_DIR)
 	sed -e 's|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH="$(BUSYBOX_PATH)"|' \
-	    -e 's|^CONFIG_EXTRA_CFLAGS=.*|CONFIG_EXTRA_CFLAGS="-DBB_GLOBAL_CONST= -include $(abspath src/busybox_ps4.h)"|' $< > $@
+	    -e 's|^CONFIG_EXTRA_CFLAGS=.*|CONFIG_EXTRA_CFLAGS="-DBB_GLOBAL_CONST="|' $< > $@
 
-# PS4 fixes for busybox, applied to the submodule unless already applied
-$(BUSYBOX_DIR)/.patched: patches/busybox.patch
-	mkdir -p $(BUSYBOX_DIR)
-	git -C busybox apply --reverse --check $(abspath $<) 2>/dev/null || \
-		git -C busybox apply $(abspath $<)
-	touch $@
-
-$(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config $(BUSYBOX_DIR)/.patched
+# PS4 fixes for busybox are applied to the submodule unless already
+# applied. Busybox is always remade: its own build knows which of its
+# sources changed, e.g. after a submodule update.
+$(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config patches/busybox.patch FORCE
+	git -C busybox apply --reverse --check $(abspath patches/busybox.patch) 2>/dev/null || \
+		git -C busybox apply $(abspath patches/busybox.patch)
 	$(MAKE) -C busybox O=$(abspath $(BUSYBOX_DIR)) CC="$(CC)" LD="$(LD)" \
 		AR="$(AR)" STRIP="$(STRIP)" busybox
 
@@ -68,4 +66,4 @@ clean:
 test: sshsrv.self
 	$(DEPLOY) -h $(PS4_HOST) -p $(PS4_PORT) $^
 
-.PHONY: all clean test
+.PHONY: all clean test FORCE

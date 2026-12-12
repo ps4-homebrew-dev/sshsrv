@@ -1,3 +1,23 @@
+diff --git a/archival/tar.c b/archival/tar.c
+index d6ca6c1e0..ac0b21d7d 100644
+--- a/archival/tar.c
++++ b/archival/tar.c
+@@ -618,6 +618,15 @@ static void NOINLINE vfork_compressor(int tar_fd, const char *gzip)
+ 		// if xz is an enabled applet, it'll be a version which
+ 		// can only decompress. We do need to execute external
+ 		// program, not applet.
++#if ENABLE_FEATURE_PREFER_APPLETS
++		/* gzip and bzip2 applets can compress, so they are fine
++		 * (on the PS4, no PATH has them) */
++		if ((ENABLE_GZIP && strcmp(gzip, "gzip") == 0)
++		 || (ENABLE_BZIP2 && strcmp(gzip, "bzip2") == 0)
++		) {
++			execl(bb_busybox_exec_path, gzip, "-f", (char *)0);
++		}
++#endif
+ 		execlp(gzip, gzip, "-f", (char *)0);
+ 
+ 		vfork_exec_errno = errno;
 diff --git a/include/libbb.h b/include/libbb.h
 index 01cdb1bdc..c159a5391 100644
 --- a/include/libbb.h
