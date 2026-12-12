@@ -37,6 +37,30 @@ static char shell_path[PATH_MAX];
 static char shell_envstr[PATH_MAX + 6];
 static int shell_fd = -1;
 static int shell_maxfd = 1024;
+static char shell_banner[1024];
+static int shell_banner_len;
+
+
+/**
+ * The greeting of interactive shells.
+ **/
+static void
+shell_banner_init(void) {
+  shell_banner_len = snprintf(shell_banner, sizeof shell_banner,
+    ".-------------------------------------------------------------.\n"
+    "|             _                                       _    __ |\n"
+    "| ___   ___  | |__    ___   _ __  __   __       ___  | |  / _||\n"
+    "|/ __| / __| | '_ \\  / __| | '__| \\ \\ / /      / _ \\ | | | |_ |\n"
+    "|\\__ \\ \\__ \\ | | | | \\__ \\ | |     \\ V /   _  |  __/ | | |  _||\n"
+    "||___/ |___/ |_| |_| |___/ |_|      \\_/   (_)  \\___| |_| |_|  |\n"
+    "|                                                             |\n"
+    "| %-24s   Copyright (C) 2026 John Törnblom |\n"
+    "'-------------------------------------------------------------'\n",
+    VERSION_TAG);
+  if(shell_banner_len >= (int)sizeof shell_banner) {
+    shell_banner_len = sizeof shell_banner - 1;
+  }
+}
 
 
 /**
@@ -66,6 +90,8 @@ shell_init(const char *path) {
   long maxfd;
   ssize_t r;
   int fd;
+
+  shell_banner_init();
 
   if((maxfd=sysconf(_SC_OPEN_MAX)) > 0) {
     shell_maxfd = maxfd;
@@ -162,6 +188,10 @@ shell_exec(const char *cmd, char **envp) {
     }
   }
 
+  if(!cmd && isatty(STDIN_FILENO) && shell_banner_len > 0) {
+    write(STDOUT_FILENO, shell_banner, shell_banner_len);
+  }
+
   if(shell_fd >= 0) {
     return fexecve(shell_fd, argv, envp);
   }
@@ -170,16 +200,6 @@ shell_exec(const char *cmd, char **envp) {
     errno = ENOENT;
     return -1;
   }
-
-  puts(".-------------------------------------------------------------.");
-  puts("|             _                                       _    __ |");
-  puts("| ___   ___  | |__    ___   _ __  __   __       ___  | |  / _||");
-  puts("|/ __| / __| | '_ \\  / __| | '__| \\ \\ / /      / _ \\ | | | |_ |");
-  puts("|\\__ \\ \\__ \\ | | | | \\__ \\ | |     \\ V /   _  |  __/ | | |  _||");
-  puts("||___/ |___/ |_| |_| |___/ |_|      \\_/   (_)  \\___| |_| |_|  |");
-  puts("|                                                             |");
-  printf("| %-24s   Copyright (C) 2026 John Törnblom |\n", VERSION_TAG);
-  puts("'-------------------------------------------------------------'");
 
   return execve(shell_path, argv, envp);
 }
