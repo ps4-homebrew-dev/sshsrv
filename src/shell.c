@@ -34,8 +34,27 @@ INCASSET(busybox, BUSYBOX_BIN);
 
 
 static char shell_path[PATH_MAX];
+static char shell_envstr[PATH_MAX + 6];
 static int shell_fd = -1;
 static int shell_maxfd = 1024;
+
+
+/**
+ * Create the directory of path, if it does not exist (its parent must).
+ **/
+static void
+shell_mkdir(const char *path) {
+  char dir[PATH_MAX];
+  const char *slash = strrchr(path, '/');
+
+  if(slash && slash != path && slash - path < (long)sizeof dir) {
+    memcpy(dir, path, slash - path);
+    dir[slash - path] = 0;
+    if(mkdir(dir, 0755) && errno != EEXIST) {
+      LOG_PERROR("mkdir");
+    }
+  }
+}
 
 
 int
@@ -63,6 +82,7 @@ shell_init(const char *path) {
     temp = 1;
     fd = mkstemp(shell_path);
   } else {
+    shell_mkdir(shell_path);
     unlink(shell_path);
     fd = open(shell_path, O_WRONLY | O_CREAT | O_EXCL, 0755);
   }
@@ -111,7 +131,17 @@ shell_init(const char *path) {
     LOG_PERROR("close");
   }
 
+  if(shell_path[0] && shell_fd < 0) {
+    snprintf(shell_envstr, sizeof shell_envstr, "SHELL=%s", shell_path);
+  }
+
   return shell_path[0] ? 0 : -1;
+}
+
+
+const char*
+shell_env(void) {
+  return shell_envstr[0] ? shell_envstr : 0;
 }
 
 

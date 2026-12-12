@@ -191,28 +191,34 @@ sshsrv_flush_stdin(ssh_channel ch, channel_ctx_t *cctx) {
 
 /**
  * Build the environment for a child: the one of the server, with TERM from
- * the pty request. This is done before fork(), since the child of a
- * threaded process must not allocate memory. Free the result with free().
+ * the pty request, and SHELL the shell of the server when it has a path
+ * (e.g. for popen() and system(), since the PS4 has no /bin/sh). This is
+ * done before fork(), since the child of a threaded process must not
+ * allocate memory. Free the result with free().
  **/
 static char**
 sshsrv_env(channel_ctx_t *cctx) {
   extern char **environ;
+  const char *shell = shell_env();
   char **envp;
   size_t n = 0;
 
   while(environ[n]) {
     n++;
   }
-  if(!(envp=calloc(n + 2, sizeof(char*)))) {
+  if(!(envp=calloc(n + 3, sizeof(char*)))) {
     LOG_PERROR("calloc");
     return 0;
   }
 
   n = 0;
   for(char **e=environ; *e; e++) {
-    if(strncmp(*e, "TERM=", 5)) {
+    if(strncmp(*e, "TERM=", 5) && !(shell && !strncmp(*e, "SHELL=", 6))) {
       envp[n++] = *e;
     }
+  }
+  if(shell) {
+    envp[n++] = (char*)shell;
   }
   if(cctx->term[0]) {
     snprintf(cctx->envterm, sizeof(cctx->envterm), "TERM=%s", cctx->term);
