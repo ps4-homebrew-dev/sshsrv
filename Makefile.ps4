@@ -61,7 +61,7 @@ $(BUSYBOX_DIR)/busybox: $(BUSYBOX_DIR)/.config patches/busybox.patch FORCE
 		AR="$(AR)" STRIP="$(STRIP)" busybox
 
 $(BUSYBOX_DIR)/busybox.self: $(BUSYBOX_DIR)/busybox
-	$(ELF2SELF) $^ $@
+	$(ELF2SELF) --paid 0x3800000000000007 $^ $@
 
 clean:
 	rm -rf sshsrv.elf sshsrv.self $(BUSYBOX_DIR)
