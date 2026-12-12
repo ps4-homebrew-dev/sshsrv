@@ -20,13 +20,14 @@ PKG_CONFIG ?= pkg-config
 # /tmp is shared, so busybox gets a unique name there
 BUSYBOX_PATH := /tmp/busybox.XXXXXX
 BUSYBOX_DIR  := build/linux
+VERSION_TAG := $(shell git describe --abbrev=10 --dirty --always --tags)
 
 SRCS := src/main.c src/sshsrv.c src/shell.c src/sys_linux.c
 
 CFLAGS := -Wall $(shell $(PKG_CONFIG) --cflags libssh) \
           -DBUSYBOX_PATH='"$(BUSYBOX_PATH)"' \
           -DBUSYBOX_BIN='"$(BUSYBOX_DIR)/busybox"' \
-          -DWITH_SERVER
+          -DWITH_SERVER -DVERSION_TAG=\"$(VERSION_TAG)\"
 LDLIBS := $(shell $(PKG_CONFIG) --libs libssh) -lutil
 
 all: sshsrv
