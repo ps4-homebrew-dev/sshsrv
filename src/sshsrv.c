@@ -894,6 +894,12 @@ sshsrv_serve_channel(channel_ctx_t* cctx) {
   int status = 0;
   pid_t res;
 
+  if(cctx->sftp && cctx->eof && ssh_channel_is_open(cctx->ch)) {
+    ssh_channel_request_send_exit_status(cctx->ch, 0);
+    ssh_channel_send_eof(cctx->ch);
+    ssh_channel_close(cctx->ch);
+  }
+
   if(cctx->pid > 0 && !cctx->done) {
     sshsrv_watch_child(cctx);
     sshsrv_unwatch_child(cctx, 0);
