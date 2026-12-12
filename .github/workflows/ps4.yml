@@ -5,10 +5,6 @@ on:
   pull_request:
   workflow_dispatch:
 
-env:
-  # the SDK and libraries from this pacbrew release are used for the build
-  PACBREW_VERSION: v0.16.2
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,16 +20,13 @@ jobs:
         sudo apt update
         sudo apt install llvm-20 clang-20 lld-20 pkg-config
 
-    - name: Install SDK
+    - name: Install toolchain
       run: |
-        mkdir -p ${{ runner.tool_cache }}/pacbrew
-        curl -sSfL https://github.com/ps4-homebrew-dev/pacbrew/releases/download/${PACBREW_VERSION}/ps4-homebrew-dev.tar.gz \
-          | tar -xz -C ${{ runner.tool_cache }}/pacbrew
+          wget https://github.com/ps4-homebrew-dev/pacbrew/releases/latest/download/ps4-homebrew-dev.tar.gz
+          sudo tar xf ps4-homebrew-dev.tar.gz -C /
 
     - name: Build
-      run: make
-      env:
-        PS4_HOMEBREW_SDK: ${{ runner.tool_cache }}/pacbrew/opt/ps4-homebrew-sdk
+      run: PS4_HOMEBREW_SDK=/opt/ps4-homebrew-sdk make
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
